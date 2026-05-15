@@ -1,0 +1,15 @@
+*.pdf
+
+# virtual environments
+.venv/
+venv/
+
+# DESI data (large, downloaded locally)
+desi_dr1_data/
+
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+
+# AION / HuggingFace model cache lives in ~/.cache, not here; no entry needed

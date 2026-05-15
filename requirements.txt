@@ -1,0 +1,14 @@
+astropy>=5.3
+numpy>=1.24
+matplotlib>=3.7
+scipy>=1.11
+requests>=2.31
+tqdm>=4.66
+healpy>=1.16
+fitsio>=1.1.8
+
+# AION-1 foundation model + tokenizer
+polymathic-aion
+torch>=2.0
+huggingface_hub>=0.20
+safetensors>=0.4.3
