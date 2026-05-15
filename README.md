@@ -23,6 +23,8 @@ All data are **public** and freely accessible at:
 
 ## Quick start
 
+### Local Python
+
 ```bash
 # 1. Install dependencies
 pip install -r requirements.txt
@@ -48,6 +50,38 @@ python posttrain_smoke.py --batch-size 2
 
 # 8. Post-train on DGX Spark / CUDA
 python train_aion_posttrain.py --batch-size 8 --grad-accum 4 --max-steps 1000
+```
+
+### Docker / NGC Blackwell
+
+Use this path on Blackwell when a local venv is fragile. The NGC PyTorch image
+already includes a CUDA-enabled PyTorch build, so the Dockerfile deliberately
+does not reinstall `torch` or `numpy`.
+
+```bash
+# If the NGC image pull asks for credentials:
+docker login nvcr.io
+# username: $oauthtoken
+# password: <your NGC API key>
+
+# Build the project image
+docker build -t desiz-aion-train .
+
+# Start an interactive container
+docker run --rm -it --gpus all --ipc=host \
+  -v "$PWD":/workspace -w /workspace \
+  -v "$HOME/.cache/huggingface":/root/.cache/huggingface \
+  desiz-aion-train
+
+# Inside the container, verify CUDA
+python -c "import torch; print(torch.__version__); print(torch.cuda.is_available()); print(torch.cuda.get_device_name(0))"
+
+# Inside the container, run the pipeline
+python download_aion.py --device cuda
+python tokenize_aion_cache.py --device cuda --batch-size 16
+python posttrain_check_zero_shot.py --device cuda --batch-size 16
+python posttrain_smoke.py --device cuda --batch-size 2
+python train_aion_posttrain.py --device cuda --batch-size 8 --grad-accum 4 --max-steps 1000
 ```
 
 ---

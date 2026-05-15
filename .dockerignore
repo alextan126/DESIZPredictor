@@ -1,0 +1,16 @@
+.git
+.venv
+venv
+__pycache__
+*.pyc
+
+# Large local data and generated artifacts are mounted at runtime instead.
+desi_dr1_data
+checkpoints
+*.pt
+*.png
+*.fits
+
+# Local/editor noise.
+.DS_Store
+.cursor
