@@ -43,6 +43,7 @@ import os
 import sys
 import time
 from pathlib import Path
+from typing import Literal
 from urllib.parse import urljoin
 
 import requests
@@ -71,14 +72,18 @@ def sizeof_fmt(num: float) -> str:
     return f"{num:.1f} PB"
 
 
-def download_file(url: str, dest: Path, overwrite: bool = False) -> bool:
+DownloadStatus = Literal["downloaded", "exists", "missing", "error"]
+
+
+def download_file(url: str, dest: Path, overwrite: bool = False) -> DownloadStatus:
     """Stream-download *url* to *dest*, showing a tqdm progress bar.
 
-    Returns True on success, False if skipped (file exists) or on error.
+    Returns a status string so large batch downloads can skip missing HEALPix
+    observations without treating them as failures.
     """
     if dest.exists() and not overwrite:
         print(f"  [skip] {dest.name} already exists.")
-        return False
+        return "exists"
 
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_suffix(dest.suffix + ".tmp")
@@ -102,15 +107,21 @@ def download_file(url: str, dest: Path, overwrite: bool = False) -> bool:
                     fh.write(chunk)
                     bar.update(len(chunk))
         tmp.rename(dest)
-        return True
+        return "downloaded"
     except requests.HTTPError as exc:
-        print(f"  [ERROR] HTTP {exc.response.status_code} for {url}", file=sys.stderr)
+        status_code = exc.response.status_code if exc.response is not None else None
+        if status_code == 404:
+            print(f"  [skip] no DR1 observation file at {url}")
+            tmp.unlink(missing_ok=True)
+            return "missing"
+
+        print(f"  [ERROR] HTTP {status_code} for {url}", file=sys.stderr)
         tmp.unlink(missing_ok=True)
-        return False
+        return "error"
     except Exception as exc:
         print(f"  [ERROR] {exc}", file=sys.stderr)
         tmp.unlink(missing_ok=True)
-        return False
+        return "error"
 
 
 def healpix_url(survey: str, program: str, healpix: int, filetype: str) -> str:
@@ -152,12 +163,33 @@ def download_healpix_set(
     print(f"Downloading {len(healpix_list)} HEALPix pixel(s), files: {filetypes}")
     print(f"{'='*70}\n")
 
+    counts = {"downloaded": 0, "exists": 0, "missing": 0, "error": 0}
+    skipped_pixels = 0
+
     for survey, program, hpix in healpix_list:
         for ftype in filetypes:
             url = healpix_url(survey, program, hpix, ftype)
             dest = healpix_local_path(base_dir, survey, program, hpix, ftype)
             print(f"  survey={survey} program={program} healpix={hpix} type={ftype}")
-            download_file(url, dest, overwrite=overwrite)
+            status = download_file(url, dest, overwrite=overwrite)
+            counts[status] += 1
+
+            if status == "missing":
+                skipped_pixels += 1
+                remaining = len(filetypes) - filetypes.index(ftype) - 1
+                if remaining:
+                    print(
+                        f"  [skip] healpix {hpix} has no {survey}/{program} observation; "
+                        f"skipping {remaining} remaining file(s)."
+                    )
+                break
+
+    print("\nHEALPix download summary:")
+    print(f"  downloaded files      : {counts['downloaded']}")
+    print(f"  already existed       : {counts['exists']}")
+    print(f"  missing 404 files     : {counts['missing']}")
+    print(f"  skipped HEALPix pixels: {skipped_pixels}")
+    print(f"  errors                : {counts['error']}")
 
 
 def list_available_healpix(n: int = 10) -> list[tuple[str, str, int]]:
