@@ -3,6 +3,7 @@
 # virtual environments
 .venv/
 venv/
+*.pt
 
 # DESI data (large, downloaded locally)
 desi_dr1_data/
@@ -13,3 +14,8 @@ __pycache__/
 *.pyo
 
 # AION / HuggingFace model cache lives in ~/.cache, not here; no entry needed
+.cache/
+checkpoint_comparison_250_1000/
+checkpoint_comparison_fixed/
+checkpoints/
+desi_oos_data/
