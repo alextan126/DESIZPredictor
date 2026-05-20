@@ -13,11 +13,31 @@ B/R/Z spectra for **~18.7 million** unique astronomical targets.
 
 All data are **public** and freely accessible at:
 
-| Source | URL |
-|--------|-----|
-| HTTP   | <https://data.desi.lbl.gov/public/dr1/> |
-| AWS S3 | `s3://desidata/dr1/` (public, no credentials) |
+
+| Source | URL                                                                                                               |
+| ------ | ----------------------------------------------------------------------------------------------------------------- |
+| HTTP   | [https://data.desi.lbl.gov/public/dr1/](https://data.desi.lbl.gov/public/dr1/)                                    |
+| AWS S3 | `s3://desidata/dr1/` (public, no credentials)                                                                     |
 | Globus | [DESI Public Data collection](https://app.globus.org/file-manager?origin_id=6b4e1f6a-e600-11ed-9b9b-c9bb788c490e) |
+
+
+---
+
+## Methodology
+
+This project uses `polymathic-ai/aion-base`, a pretrained AION-base model with
+about 300M parameters, as the starting point rather than training a transformer
+from scratch. DESI spectra and redshifts are first converted into AION tokens
+with AION's pretrained tokenizer/codecs: each B/R/Z spectrum becomes
+`tok_spectrum_desi`, and each redshift becomes `tok_z`.
+
+Post-training then fine-tunes AION-base on the cached DESI tokens. During
+training, `tok_z` is always masked from the input, while a random subset of
+spectrum tokens(15%) is also masked. The model is optimized to reconstruct the
+masked spectrum tokens and infer the hidden redshift token from spectral
+context. At inference time, the trained checkpoint predicts `tok_z` from the
+visible DESI spectrum tokens, and the token is decoded back to physical
+redshift using AION's Z-codec bucket table.
 
 ---
 
@@ -86,20 +106,134 @@ python train_aion_posttrain.py --device cuda --batch-size 8 --grad-accum 4 --max
 
 ---
 
+## Trained model
+
+The trained 5000-step AION DESI post-training checkpoint is stored outside Git
+because the file is about 2.7 GB:
+
+```text
+aion_posttrain_step_005000.pt
+```
+
+Download the checkpoint from the project Google Drive link and place it at the
+repository root with that exact filename before running inference. The code
+expects:
+
+```text
+DESIZPredictor/aion_posttrain_step_005000.pt
+```
+
+Download the model at:
+https://drive.google.com/drive/folders/1uNAanJW3OLxEhtTz4g8a1guR5iM-R2pz?usp=drive_link
+
+Checkpoint metadata:
+
+
+| Field                     | Value                 |
+| ------------------------- | --------------------- |
+| Training cache            | `aion_desi_tokens.pt` |
+| Step                      | 5000                  |
+| Batch size                | 72                    |
+| Gradient accumulation     | 4                     |
+| Effective batch size      | 288 spectra           |
+| Learning rate             | `5e-5`                |
+| Redshift loss weight      | `lambda_z=5.0`        |
+| Spectrum mask probability | `0.15`                |
+
+
+---
+
+## Data Analysis
+
+The 5000-step checkpoint was evaluated with `tok_z` always masked, so the model
+must predict redshift from DESI spectrum tokens only. Lower MAE/RMSE/median
+absolute error is better; token accuracy is exact agreement with the quantized
+AION redshift token. Metrics below use AION's actual Z-codec bucket table
+(`0..6` over 1024 buckets).
+
+
+| Dataset             | Rows | MAE      | RMSE     | Median abs. error | Token accuracy | Plot                                 |
+| ------------------- | ---- | -------- | -------- | ----------------- | -------------- | ------------------------------------ |
+| `in_sample_all`     | 2247 | 0.004484 | 0.008886 | 0.002911          | 0.986259       | Not included                         |
+| `out_of_sample_all` | 1580 | 0.005992 | 0.014769 | 0.002980          | 0.972433       | `pred_vs_actual_step_005000_oos.png` |
+
+
+The out-of-sample figure below shows the corrected step-5000 evaluation. The
+predictions closely follow the ideal diagonal after decoding redshift tokens.
+
+![Out-of-sample predicted vs actual redshift at step 5000](./pred_vs_actual_step_005000_oos.png)
+
+The exact 5000-step metrics are also saved in
+`aion_posttrain_step_005000_analysis.csv`.
+
+---
+
+## Inference
+
+Inference uses the same AION token cache format produced by
+`tokenize_aion_cache.py`. For new DESI spectra, first download/tokenize them,
+then run `predict_redshift.py` with the trained checkpoint.
+
+```bash
+# 1. Build or reuse a token cache from DESI spectra.
+python tokenize_aion_cache.py --device auto --batch-size 16 --out aion_desi_tokens.pt
+
+# 2. Predict redshift from cached spectrum tokens.
+python predict_redshift.py \
+  --device auto \
+  --checkpoint aion_posttrain_step_005000.pt \
+  --cache aion_desi_tokens.pt \
+  --split all \
+  --batch-size 16 \
+  --out redshift_predictions.csv
+```
+
+For a quick smoke test, add `--max-batches 1`.
+
+The output CSV contains:
+
+
+| Column      | Meaning                                             |
+| ----------- | --------------------------------------------------- |
+| `targetid`  | DESI target identifier                              |
+| `true_z`    | DESI/redrock reference redshift from the cache      |
+| `pred_z`    | Predicted redshift decoded from AION's `tok_z` grid |
+| `abs_error` | `abs(pred_z - true_z)`                              |
+
+
+To reproduce the analysis plots and metrics for the trained checkpoint:
+
+```bash
+python posttrain_check_zero_shot.py \
+  --device cuda \
+  --checkpoint aion_posttrain_step_005000.pt \
+  --cache aion_desi_tokens_oos.pt \
+  --split all \
+  --batch-size 16 \
+  --plot pred_vs_actual_step_005000_oos.png
+```
+
+---
+
 ## Files
 
-| File | Description |
-|------|-------------|
-| `download_desi.py` | Downloads DESI DR1 data (catalog + per-healpix coadd spectra) |
-| `inspect_spectra.py` | Reads, summarises, and plots DESI spectra |
-| `desi_io.py` | Shared B/R/Z spectrum stitcher |
-| `dataset.py` | Torch dataset over coadd/redrock healpix files |
-| `download_aion.py` | Downloads/verifies `polymathic-ai/aion-base` and codecs |
-| `tokenize_aion_cache.py` | Caches frozen AION DESI spectrum + redshift tokens |
-| `posttrain_check_zero_shot.py` | Measures vanilla AION-base redshift prediction with `tok_z` masked |
-| `posttrain_smoke.py` | Runs one forward/backward post-training step |
-| `train_aion_posttrain.py` | Post-trains AION-base with `tok_z` always masked |
-| `requirements.txt` | Python dependencies |
+
+| File                                      | Description                                                           |
+| ----------------------------------------- | --------------------------------------------------------------------- |
+| `download_desi.py`                        | Downloads DESI DR1 data (catalog + per-healpix coadd spectra)         |
+| `inspect_spectra.py`                      | Reads, summarises, and plots DESI spectra                             |
+| `desi_io.py`                              | Shared B/R/Z spectrum stitcher                                        |
+| `dataset.py`                              | Torch dataset over coadd/redrock healpix files                        |
+| `download_aion.py`                        | Downloads/verifies `polymathic-ai/aion-base` and codecs               |
+| `tokenize_aion_cache.py`                  | Caches frozen AION DESI spectrum + redshift tokens                    |
+| `posttrain_check_zero_shot.py`            | Measures vanilla AION-base redshift prediction with `tok_z` masked    |
+| `posttrain_smoke.py`                      | Runs one forward/backward post-training step                          |
+| `train_aion_posttrain.py`                 | Post-trains AION-base with `tok_z` always masked                      |
+| `predict_redshift.py`                     | Runs trained-checkpoint inference from cached AION DESI tokens        |
+| `aion_posttrain_step_005000.pt`           | Trained 5000-step checkpoint, downloaded separately from Google Drive |
+| `aion_posttrain_step_005000_analysis.csv` | Metrics from the 5000-step checkpoint analysis                        |
+| `requirements.txt`                        | Python dependencies                                                   |
+
 
 ---
 
@@ -161,15 +295,15 @@ Usage: python inspect_spectra.py [options]
 
 ### What it shows
 
-1. **FITS data model** — all extensions with shapes and types  
-2. **Fibermap** — per-target columns (TARGETID, RA, DEC, FIBER, …)  
-3. **S/N summary** — median / 16th / 84th percentile S/N per arm  
-4. **Redrock summary** — GALAXY / QSO / STAR counts, ZWARN flags  
-5. **Median stacked spectrum** — all three arms overlaid  
-6. **Galaxy spectrum grid** — N random GALAXY targets  
-7. **Best-S/N galaxy** — single spectrum with emission-line markers  
-8. **Redshift histogram** — per spectral type + galaxy-only zoom  
-9. **S/N vs redshift** scatter coloured by SPECTYPE  
+1. **FITS data model** — all extensions with shapes and types
+2. **Fibermap** — per-target columns (TARGETID, RA, DEC, FIBER, …)
+3. **S/N summary** — median / 16th / 84th percentile S/N per arm
+4. **Redrock summary** — GALAXY / QSO / STAR counts, ZWARN flags
+5. **Median stacked spectrum** — all three arms overlaid
+6. **Galaxy spectrum grid** — N random GALAXY targets
+7. **Best-S/N galaxy** — single spectrum with emission-line markers
+8. **Redshift histogram** — per spectral type + galaxy-only zoom
+9. **S/N vs redshift** scatter coloured by SPECTYPE
 
 ---
 

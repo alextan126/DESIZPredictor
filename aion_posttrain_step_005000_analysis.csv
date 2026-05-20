@@ -1,0 +1,3 @@
+dataset,rows,mae,rmse,median_abs,token_acc,plot
+in_sample_all,2247,0.004484,0.008886,0.002911,0.986259,
+out_of_sample_all,1580,0.005992,0.014769,0.002980,0.972433,pred_vs_actual_step_005000_oos.png

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import nullcontext
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -14,7 +15,7 @@ SPEC_KEY = "tok_spectrum_desi"
 Z_KEY = "tok_z"
 MODEL_NAME = "polymathic-ai/aion-base"
 N_SPEC_TOKENS = 273
-Z_VOCAB_SIZE = 1025
+Z_VOCAB_SIZE = 1024
 
 
 def select_device(device: str = "auto") -> torch.device:
@@ -146,9 +147,22 @@ def posttrain_loss(
     }
 
 
+@lru_cache(maxsize=1)
+def _get_z_buckets() -> torch.Tensor:
+    """Load AION's actual redshift bucket table from the pretrained Z codec."""
+    from aion.codecs import CodecManager
+    from aion.modalities import Z as ZModality
+
+    codec_manager = CodecManager(device="cpu")
+    codec = codec_manager._load_codec(ZModality)
+    return codec.quantizer.buckets.detach().cpu().float()
+
+
 def z_token_to_value(token: torch.Tensor) -> torch.Tensor:
-    """Decode AION's grid scalar z token to approximate redshift in [0, 1]."""
-    return token.float().clamp(0, Z_VOCAB_SIZE - 1) / float(Z_VOCAB_SIZE - 1)
+    """Decode AION z-token indices to redshift values using codec buckets."""
+    buckets = _get_z_buckets()
+    idx = token.long().cpu().clamp(0, len(buckets) - 1)
+    return buckets[idx]
 
 
 @torch.no_grad()
@@ -157,11 +171,14 @@ def redshift_metrics(logits: dict[str, torch.Tensor], true_z: torch.Tensor) -> d
     z_pred = z_token_to_value(pred_token)
     z_true = true_z.float().cpu().view(-1)
     dz = z_pred - z_true
+
+    buckets = _get_z_buckets()
+    expected_token = torch.bucketize(z_true, buckets).clamp(0, len(buckets) - 1)
     return {
         "mae": float(dz.abs().mean()),
         "rmse": float(torch.sqrt((dz**2).mean())),
         "median_abs": float(dz.abs().median()),
-        "token_acc": float((pred_token == torch.round(z_true * (Z_VOCAB_SIZE - 1)).long()).float().mean()),
+        "token_acc": float((pred_token == expected_token).float().mean()),
     }
 
 

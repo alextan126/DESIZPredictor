@@ -3,6 +3,7 @@
 # virtual environments
 .venv/
 venv/
+
 *.pt
 
 # DESI data (large, downloaded locally)
